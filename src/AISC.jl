@@ -1,4 +1,5 @@
 module AISC
+using DataFrames
 using Tachikoma
 @tachikoma_app
 using Match
@@ -19,12 +20,55 @@ export aisc, form_demo
 df = aisc_database(RIS.WShape)
 names = String.(df.shape)
 
+wshapes = aisc_database(RIS.WShape) do wshapes
+    sort!(wshapes, :weight)
+end
+
 function is_number(x)
     try parse(Float64, x)
         true
     catch
         false
     end
+end
+
+
+function _optimum_flexure(wshapes, L_b, M_u, n_shapes)
+
+    shapes = String[]
+    weights = Float64[]
+    M_us = Float64[]
+    ϕM_ns = Float64[]
+    DCRs = Float64[]
+    
+    count = 0
+    for w_data in eachrow(wshapes)
+        w = RIS.WShape(w_data.shape)
+        ϕM_n = RIS.Flexure.calc_Mnx(w, L_b) * 0.9
+        if ϕM_n >= M_u
+            push!(shapes, w_data.shape)
+            push!(weights, w.weight.val)
+            M_u_round = round(kip*ft, M_u, sigdigits=3)
+            push!(M_us, M_u_round.val)
+            ϕM_n_round = round(kip*ft, ϕM_n, sigdigits=3)
+            push!(ϕM_ns, ϕM_n_round.val)
+            DCR = round( M_u / ϕM_n, sigdigits=3)
+            push!(DCRs, DCR)
+            count += 1
+            if count >= n_shapes
+                break
+            end
+        end
+    end
+
+    df = DataFrame(
+        "Shape" => shapes,
+        "Weight (lb/ft)" => weights,
+        "M_u (kip-ft)" => M_us,
+        "ϕM_n (kip-ft)" => ϕM_ns,
+        "DCR" => DCRs,
+    )
+    return df
 end
 
 # Step 1: The Model
@@ -55,6 +99,8 @@ end
     form::Form = _build_aisc_form(0)
     submitted::Bool = false
     submit_flash::Int = 0 
+    wshapes::DataFrame = wshapes
+    optimum_shapes::DataTable = DataTable(DataFrame())
 end
 
 
@@ -82,6 +128,7 @@ function update!(m::AISCModel, evt::KeyEvent)
     if is_submit_press && handled && valid(m.form)
         m.submitted = true
         m.submit_flash = 90  # ~3 seconds at 30fps
+        m.optimum_shapes = DataTable(_optimum_flexure(m.wshapes, m.L_b, m.M_u, 5))
     end
 
     # If the form didn't consume the key, check for quit
@@ -118,13 +165,18 @@ function view(m::AISCModel, f::Frame)
     cols = split_layout(Layout(Horizontal, [Percent(55), Fill()]), body_area)
     length(cols) < 2 && return
     form_area    = cols[1]
-    preview_area = cols[2]
+    preview_body = cols[2]
+    preview_rows = split_layout(Layout(Vertical, [Percent(50), Fill()]), preview_body)
+    preview_area = preview_rows[1]
+    preview_datatable = preview_rows[2]
 
     # Render form
     render(m.form, form_area, buf)
 
     # Render preview panel
     _render_preview!(buf, preview_area, m)
+
+    _render_table!(buf, preview_datatable, m)
 
     # ── Footer ──
     render(StatusBar(
@@ -198,6 +250,16 @@ function _render_preview!(buf::Buffer, area::Rect, m::AISCModel)
         end
     end
 
+
+end
+
+
+function _render_table!(buf::Buffer, area::Rect, m::AISCModel)
+    block = Block(title="Optimum Shapes",
+                  border_style=tstyle(:border),
+                  title_style=tstyle(:title))
+    inner = render(block, area, buf)    
+    render(m.optimum_shapes, inner, buf)
 
 end
 
